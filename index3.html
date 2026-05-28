@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Heavy Haul Pricing Tool v1.5 (Stable + Lane Intelligence)</title>
+<style>
+body{font-family:Arial;padding:20px;background:#f5f5f5}
+.card{background:white;padding:15px;margin-bottom:15px;border-radius:8px}
+input,select,button{width:100%;padding:10px;margin-top:5px;margin-bottom:10px;font-size:16px}
+button{background:#2563eb;color:white;border:none}
+.green{background:#16a34a}
+.container{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+</style>
+</head>
+<body>
+<h2>Heavy Haul Pricing Tool v1.5 (Stable + Lane Intelligence)</h2>
+
+<div class='card'>
+<label>Origin</label><input id='origin'>
+<label>Destination</label><input id='dest'>
+<button onclick='calcMiles()'>Calculate Miles</button>
+<label>Miles</label><input id='miles'>
+<p id='stateCount'></p>
+<ul id='states'></ul>
+</div>
+
+<div class='card'>
+<label>Trailer</label>
+<select id='trailer'>
+<option>Flatbed</option>
+<option>Flatbed Hotshot</option>
+<option>Flatbed Extendable</option>
+<option>Step Deck</option>
+<option>Step Deck Low Profile</option>
+<option>Step Deck Extendable</option>
+<option>RGN</option>
+<option>RGN Extendable</option>
+<option>Double Drop</option>
+<option>Multi-Axle</option>
+</select>
+
+<label>Axles</label><select id='axles'></select>
+
+<label>Weight</label>
+<input id='weight' value='80000'>
+<select id='weightUnit'>
+<option value='lbs'>lbs</option>
+<option value='kgs'>kgs</option>
+</select>
+<p id='axleSuggestion'></p>
+
+<label>Market Mode</label>
+<select id='mode'>
+<option value='0.9'>Conservative</option>
+<option value='1'>Market Avg</option>
+<option value='1.2'>Aggressive</option>
+</select>
+
+<label>Adjustment (%)</label><input id='adjust' value='0'>
+
+<label>Length</label><input id='length' value='53'>
+<label>Width</label><input id='width' value='8.5'>
+<label>Height</label><input id='height' value='10'>
+
+<label>Margin (%)</label><input id='margin' value='22'>
+<button class='green' onclick='calcRate()'>Calculate Rate</button>
+</div>
+
+<div class='container'>
+<div class='card'><h3 id='result'>---</h3><pre id='breakdown'></pre></div>
+</div>
+
+<script>
+const key="pk.eyJ1IjoiY2J1c2gzMSIsImEiOiJjbXBuNHdsNWUwZTM0MnJweHh3eGFjNmQzIn0.voAIhoLlLuYJyyZG9CH1kA";
+const baseRates={Flatbed:3.2,"Flatbed Hotshot":2.6,"Flatbed Extendable":4.2,"Step Deck":3.8,"Step Deck Low Profile":3.9,"Step Deck Extendable":4.6,RGN:5.5,"RGN Extendable":6.5,"Double Drop":5.8,"Multi-Axle":7.2};
+const trailerDemand={Flatbed:1.0,"Flatbed Hotshot":0.9,"Flatbed Extendable":1.15,"Step Deck":1.05,"Step Deck Low Profile":1.08,"Step Deck Extendable":1.2,RGN:1.25,"RGN Extendable":1.35,"Double Drop":1.3,"Multi-Axle":1.5};
+
+for(let i=5;i<=20;i++){let o=document.createElement('option');o.value=i;o.text=i+' Axle';document.getElementById('axles').appendChild(o);}   
+
+function calculateAxles(){
+ let weight=Number(document.getElementById('weight').value);
+ if(document.getElementById('weightUnit').value==='kgs') weight*=2.20462;
+ let ax=Math.ceil(weight/10000);
+ if(ax<5) ax=5;
+ if(ax>20) ax=20;
+ document.getElementById('axles').value=ax;
+ document.getElementById('axleSuggestion').innerText=`Recommended Axles: ${ax}`;
+ return weight;
+}
+
+document.getElementById('weight').addEventListener('input',calculateAxles);
+document.getElementById('weightUnit').addEventListener('change',calculateAxles);
+
+async function getCoord(place){
+ let r=await fetch(`https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(place)}.json?country=US&access_token=${key}`);
+ let j=await r.json();
+ return j.features[0].center;
+}
+
+async function reverseState(lon,lat){
+ let r=await fetch(`https://api.mapbox.com/geocoding/v5/mapbox.places/${lon},${lat}.json?types=region&access_token=${key}`);
+ let j=await r.json();
+ return j.features?.[0]?.text;
+}
+
+async function calcMiles(){
+ let o=document.getElementById('origin').value;
+ let d=document.getElementById('dest').value;
+ let oc=await getCoord(o);
+ let dc=await getCoord(d);
+ let r=await fetch(`https://api.mapbox.com/directions/v5/mapbox/driving/${oc[0]},${oc[1]};${dc[0]},${dc[1]}?geometries=geojson&access_token=${key}`);
+ let data=await r.json();
+ let route=data.routes[0];
+ let miles=Math.round(route.distance/1609.34);
+ document.getElementById('miles').value=miles;
+
+ let coords=route.geometry.coordinates;
+ let set=new Set();
+ let step=Math.max(1,Math.floor(coords.length/12));
+ for(let i=0;i<coords.length;i+=step){
+  let s=await reverseState(coords[i][0],coords[i][1]);
+  if(s) set.add(s);
+ }
+
+ let ul=document.getElementById('states');
+ ul.innerHTML='';
+ set.forEach(s=>{
+  let li=document.createElement('li');
+  li.innerText=s;
+  ul.appendChild(li);
+ });
+
+ document.getElementById('stateCount').innerText='States: '+set.size;
+}
+
+// ✅ NEW LANE INTELLIGENCE (SAFE ADD)
+function laneFactor(){
+ let factor=1;
+ let origin=document.getElementById('origin').value.toUpperCase();
+ let dest=document.getElementById('dest').value.toUpperCase();
+
+ if(origin.includes('TX')||origin.includes('CA')) factor-=0.05;
+ if(dest.includes('MT')||dest.includes('WY')) factor+=0.15;
+ if(dest.includes('ND')||dest.includes('SD')) factor+=0.10;
+
+ return factor;
+}
+
+function calcRate(){
+ let miles=Number(document.getElementById('miles').value);
+ let trailer=document.getElementById('trailer').value;
+ let ax=Number(document.getElementById('axles').value);
+ let mode=Number(document.getElementById('mode').value);
+ let adj=(Number(document.getElementById('adjust').value)/100)+1;
+ let margin=Number(document.getElementById('margin').value)/100;
+ let width=Number(document.getElementById('width').value);
+ let height=Number(document.getElementById('height').value);
+ let length=Number(document.getElementById('length').value);
+ let weight=calculateAxles();
+
+ let wm=1;
+ if(weight>48000&&weight<=60000) wm=1.01;
+ else if(weight<=80000) wm=1.02;
+ else if(weight<=100000) wm=1.03;
+ else if(weight<=120000) wm=1.05;
+ else if(weight<=140000) wm=1.06;
+ else if(weight<=160000) wm=1.08;
+ else if(weight<=180000) wm=1.10;
+ else if(weight<=200000) wm=1.12;
+ else if(weight>200000) wm=1.20;
+
+ let heightLimit = trailer.includes('Flatbed')?8.5:trailer==='Step Deck'?10:trailer==='Step Deck Low Profile'?10.8:12;
+ let violation=height>heightLimit;
+ let overweight = weight > 48000;
+ let tier=width>8.5?Math.min(Math.ceil((width-8.5)/2),5):0;
+ if(violation) tier=Math.max(tier,2);
+ if(overweight) tier=Math.max(tier,1);
+
+ let states=parseInt(document.getElementById('stateCount').innerText.split(' ')[1]||1);
+ let permits=tier>0?([0,75,100,150,200,300][tier]*states):0;
+ let escorts=[0,0,0,1,2,3][tier];
+ let escortCost=escorts*miles*2;
+
+ let fit=1;
+ if(violation) fit+=0.2;
+ if(length>60&&!trailer.includes('Extendable')) fit+=0.2;
+
+ let regionFactor=1;
+ let statesList=document.getElementById('states').innerText.toUpperCase();
+ if(statesList.includes('CA')||statesList.includes('NY')||statesList.includes('NJ')) regionFactor=1.20;
+ else if(statesList.includes('WA')||statesList.includes('OR')||statesList.includes('MA')) regionFactor=1.15;
+ else if(statesList.includes('IL')||statesList.includes('OH')||statesList.includes('PA')) regionFactor=1.05;
+ else if(statesList.includes('KY')||statesList.includes('TN')||statesList.includes('AL')||statesList.includes('GA')) regionFactor=0.95;
+
+ // ✅ ONLY CHANGE: laneFactor added safely
+ let rate=baseRates[trailer]*(1+(ax-5)*0.3)*mode*adj*trailerDemand[trailer]*fit*wm*regionFactor*laneFactor();
+
+ let truck=miles*rate;
+ let total=(truck+permits+escortCost)*(1+margin);
+
+ document.getElementById('result').innerText='$'+Math.round(total).toLocaleString();
+ document.getElementById('breakdown').innerText=
+`Load Type: ${tier>0?'⚠️ PERMITTED':'✅ LEGAL'}
+Weight: ${Math.round(weight).toLocaleString()} lbs
+Lane Factor: ${laneFactor().toFixed(2)}
+Truck: $${truck.toFixed(0)}
+Permits: $${permits}
+Escort: $${escortCost}`;
+}
+</script>
+</body>
+</html>
